@@ -22,17 +22,31 @@ def get_meme_concept():
     if not api_key:
         raise RuntimeError("Missing GEMINI_API_KEY GitHub Secret.")
 
+    # Include both classic single-photo memes and two-panel dialogue/reaction memes.
+    requested_format = random.choices(["single", "two_panel"], weights=[55, 45])[0]
     prompt = (
-        "Create one original, clean, highly relatable photographic meme for a broad US audience. "
-        "The scene must be easy to find as a real stock photograph on Pixabay. "
+        "Create one original, clean, genuinely funny photographic meme for a broad US audience. "
+        "The required format is " + requested_format + ". "
+        "For two_panel, write a short two-beat exchange: panel 1 is the setup or first line, "
+        "panel 2 is the punchline or reaction. The two photographs should plausibly show the "
+        "same kind of everyday situation, but do not require the same identifiable person. "
+        "For single, write one concise relatable joke for one photo. "
         "Use everyday situations: work, commuting, relationships, school, pets, money, "
-        "sleep, food, or technology. Avoid politics, religion, sexual content, slurs, "
-        "protected-class stereotypes, tragedies, copyrighted characters, and jokes about real people. "
-        "Return ONLY JSON with exactly these string keys: text, caption, image_query. "
-        "text: one funny, natural meme setup or punchline, 8-22 words, no hashtags. "
-        "caption: one short engaging sentence with 1-2 relevant emojis. "
-        "image_query: 2-5 concrete English search words describing the photograph needed; "
-        "do not include meme text, names of celebrities, or copyrighted characters."
+        "sleep, food, technology, family, or social awkwardness. Aim for the dry, relatable "
+        "reaction humour of classic two-panel sitcom-style memes, but do not use TV/movie "
+        "characters, celebrities, screenshots, logos, or copyrighted scenes. "
+        "Avoid politics, religion, sexual content, slurs, stereotypes, tragedies, and jokes "
+        "targeting real people. "
+        "Return ONLY valid JSON with exactly these string keys: format, text, caption, "
+        "panel1_text, panel2_text, image_query1, image_query2. "
+        "format must be exactly '" + requested_format + "'. "
+        "text: for single only, one funny setup/punchline of 8-22 words; for two_panel leave empty. "
+        "panel1_text and panel2_text: for two_panel, each a short natural line (2-12 words); "
+        "for single leave both empty. "
+        "caption: one short engaging Facebook sentence with 1-2 relevant emojis. "
+        "image_query1 and image_query2: 2-5 concrete English words each describing real stock "
+        "photographs, no meme text, no celebrity names, no copyrighted characters. "
+        "For single, image_query2 may be empty."
     )
     response = requests.post(
         GEMINI_URL,
@@ -49,21 +63,26 @@ def get_meme_concept():
     response.raise_for_status()
     raw = response.json()["candidates"][0]["content"]["parts"][0]["text"]
     meme = json.loads(raw)
-    for key in ("text", "caption", "image_query"):
-        if not isinstance(meme.get(key), str) or not meme[key].strip():
+    expected = ["format", "text", "caption", "panel1_text", "panel2_text", "image_query1", "image_query2"]
+    for key in expected:
+        if not isinstance(meme.get(key), str):
             raise ValueError(f"Gemini response missing valid {key}")
-    meme["text"] = meme["text"].strip()[:180]
-    meme["caption"] = meme["caption"].strip()[:500]
-    meme["image_query"] = meme["image_query"].strip()[:100]
+        meme[key] = meme[key].strip()
+    if meme["format"] != requested_format:
+        raise ValueError("Gemini returned a meme format different from the requested format.")
+    if not meme["caption"] or (requested_format == "single" and (not meme["text"] or not meme["image_query1"])):
+        raise ValueError("Gemini returned an incomplete single-photo meme.")
+    if requested_format == "two_panel" and not all(meme[k] for k in ("panel1_text", "panel2_text", "image_query1", "image_query2")):
+        raise ValueError("Gemini returned an incomplete two-panel meme.")
+    for key, limit in (("text", 180), ("caption", 500), ("panel1_text", 90), ("panel2_text", 90), ("image_query1", 100), ("image_query2", 100)):
+        meme[key] = meme[key][:limit]
     return meme
 
 
 def get_photo(query):
     api_key = os.getenv("PIXABAY_API_KEY")
     if not api_key:
-        raise RuntimeError(
-            "Missing PIXABAY_API_KEY GitHub Secret. Add your Pixabay API key before running this workflow."
-        )
+        raise RuntimeError("Missing PIXABAY_API_KEY GitHub Secret.")
     response = requests.get(
         PIXABAY_URL,
         params={
@@ -81,17 +100,14 @@ def get_photo(query):
     hits = response.json().get("hits", [])
     if not hits:
         raise RuntimeError(f"No suitable Pixabay photo found for query: {query}")
-    # Prefer larger photos, but vary the result to avoid repeatedly using the first hit.
     hits.sort(key=lambda hit: hit.get("imageWidth", 0) * hit.get("imageHeight", 0), reverse=True)
-    candidates = hits[: min(12, len(hits))]
-    chosen = random.choice(candidates)
+    chosen = random.choice(hits[: min(12, len(hits))])
     image_url = chosen.get("largeImageURL") or chosen.get("webformatURL")
     if not image_url:
         raise RuntimeError("Pixabay returned a result without a usable photo URL.")
     photo_response = requests.get(image_url, timeout=TIMEOUT)
     photo_response.raise_for_status()
-    photo = Image.open(BytesIO(photo_response.content)).convert("RGB")
-    return photo
+    return Image.open(BytesIO(photo_response.content)).convert("RGB")
 
 
 def load_font(size):
@@ -120,33 +136,50 @@ def wrap_text(draw, text, font, max_width):
     return lines
 
 
-def make_meme(photo, text):
-    # Classic photo meme layout: clean white caption area above a real photograph.
-    photo_area_height = 760
-    photo = ImageOps.fit(photo, (1080, photo_area_height), method=Image.Resampling.LANCZOS, centering=(0.5, 0.5))
-    canvas = Image.new("RGB", SIZE, "white")
-    canvas.paste(photo, (0, 320))
-    draw = ImageDraw.Draw(canvas)
-
+def draw_centered_text(draw, text, area_top, area_height, fill, max_font=70, max_lines=3):
     max_width = 980
-    max_height = 260
-    font_size = 76
-    while font_size >= 36:
+    font_size = max_font
+    while font_size >= 30:
         font = load_font(font_size)
         lines = wrap_text(draw, text, font, max_width)
-        line_height = int(font_size * 1.18)
-        if len(lines) <= 4 and len(lines) * line_height <= max_height:
+        line_height = int(font_size * 1.2)
+        if len(lines) <= max_lines and len(lines) * line_height <= area_height - 24:
             break
-        font_size -= 4
-
+        font_size -= 3
     total_height = len(lines) * line_height
-    y = max(18, (320 - total_height) // 2)
+    y = area_top + (area_height - total_height) // 2
     for line in lines:
         bounds = draw.textbbox((0, 0), line, font=font)
         x = (1080 - (bounds[2] - bounds[0])) // 2
-        draw.text((x, y), line, font=font, fill=(20, 20, 20))
+        draw.text((x, y), line, font=font, fill=fill, stroke_width=1, stroke_fill=(0, 0, 0) if fill == "white" else None)
         y += line_height
 
+
+def make_single_meme(photo, text):
+    photo_height = 760
+    photo = ImageOps.fit(photo, (1080, photo_height), method=Image.Resampling.LANCZOS, centering=(0.5, 0.5))
+    canvas = Image.new("RGB", SIZE, "white")
+    canvas.paste(photo, (0, 320))
+    draw_centered_text(ImageDraw.Draw(canvas), text, 0, 320, (20, 20, 20), max_font=76, max_lines=4)
+    return image_to_buffer(canvas)
+
+
+def make_two_panel_meme(photo1, photo2, line1, line2):
+    # Two stacked photographic panels with compact, high-contrast dialogue captions.
+    canvas = Image.new("RGB", SIZE, "black")
+    draw = ImageDraw.Draw(canvas)
+    panel_height = 534
+    caption_height = 112
+    for index, (photo, line) in enumerate(((photo1, line1), (photo2, line2))):
+        top = index * 540
+        fitted = ImageOps.fit(photo, (1080, panel_height - caption_height), method=Image.Resampling.LANCZOS, centering=(0.5, 0.5))
+        canvas.paste(fitted, (0, top))
+        draw.rectangle((0, top + panel_height - caption_height, 1080, top + panel_height), fill=(18, 18, 18))
+        draw_centered_text(draw, line, top + panel_height - caption_height, caption_height, "white", max_font=48, max_lines=2)
+    return image_to_buffer(canvas)
+
+
+def image_to_buffer(canvas):
     output = BytesIO()
     canvas.save(output, format="JPEG", quality=92, optimize=True)
     output.seek(0)
@@ -174,11 +207,17 @@ def publish(image_buffer, caption):
 
 
 def main():
-    print(f"Starting Laugh Club photo meme at {datetime.now(timezone.utc).isoformat()}")
+    print(f"Starting Laugh Club meme at {datetime.now(timezone.utc).isoformat()}")
     meme = get_meme_concept()
     print("Generated meme concept:", json.dumps(meme, ensure_ascii=False))
-    photo = get_photo(meme["image_query"])
-    publish(make_meme(photo, meme["text"]), meme["caption"])
+    if meme["format"] == "two_panel":
+        photo1 = get_photo(meme["image_query1"])
+        photo2 = get_photo(meme["image_query2"])
+        image_buffer = make_two_panel_meme(photo1, photo2, meme["panel1_text"], meme["panel2_text"])
+    else:
+        photo = get_photo(meme["image_query1"])
+        image_buffer = make_single_meme(photo, meme["text"])
+    publish(image_buffer, meme["caption"])
 
 
 if __name__ == "__main__":
