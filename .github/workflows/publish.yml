@@ -1,0 +1,50 @@
+name: Laugh Club Daily Meme Publisher
+
+on:
+  workflow_dispatch:
+  schedule:
+    # US Eastern Time; GitHub adjusts for daylight saving time.
+    - cron: "0 9 * * *"
+      timezone: "America/New_York"
+    - cron: "0 12 * * *"
+      timezone: "America/New_York"
+    - cron: "0 15 * * *"
+      timezone: "America/New_York"
+    - cron: "0 18 * * *"
+      timezone: "America/New_York"
+    - cron: "0 21 * * *"
+      timezone: "America/New_York"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: laugh-club-publisher
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Generate and publish one meme
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          FACEBOOK_PAGE_ID: ${{ secrets.FACEBOOK_PAGE_ID }}
+          FACEBOOK_PAGE_ACCESS_TOKEN: ${{ secrets.FACEBOOK_PAGE_ACCESS_TOKEN }}
+          GEMINI_MODEL: gemini-3.1-flash-lite
+          META_GRAPH_VERSION: v27.0
+        run: python meme_bot.py
