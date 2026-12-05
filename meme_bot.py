@@ -186,6 +186,36 @@ def image_to_buffer(canvas):
     return output
 
 
+def validate_page_token():
+    """Fail before spending API calls if the saved Facebook Page token is expired or invalid."""
+    page_id = os.getenv("FACEBOOK_PAGE_ID")
+    token = os.getenv("FACEBOOK_PAGE_ACCESS_TOKEN")
+    if not page_id or not token:
+        raise RuntimeError("Missing FACEBOOK_PAGE_ID or FACEBOOK_PAGE_ACCESS_TOKEN GitHub Secret.")
+    response = requests.get(
+        f"https://graph.facebook.com/{GRAPH_VERSION}/me",
+        params={"fields": "id,name", "access_token": token},
+        timeout=TIMEOUT,
+    )
+    data = response.json()
+    if not response.ok or "error" in data:
+        error = data.get("error", {})
+        if error.get("code") == 190 or error.get("error_subcode") == 463:
+            raise RuntimeError(
+                "Facebook Page access token has expired or is invalid. "
+                "Generate a fresh Page Access Token from Graph API Explorer using "
+                "a valid User Access Token, then update FACEBOOK_PAGE_ACCESS_TOKEN "
+                "in GitHub Settings > Secrets and variables > Actions."
+            )
+        raise RuntimeError(f"Facebook token validation failed: {error or data}")
+    if str(data.get("id")) != str(page_id):
+        raise RuntimeError(
+            "FACEBOOK_PAGE_ACCESS_TOKEN belongs to a different Facebook Page. "
+            "Get the Page token for Laugh Club and update the GitHub secret."
+        )
+    print(f"Facebook Page token valid for: {data.get('name', 'configured Page')}")
+
+
 def publish(image_buffer, caption):
     page_id = os.getenv("FACEBOOK_PAGE_ID")
     token = os.getenv("FACEBOOK_PAGE_ACCESS_TOKEN")
@@ -208,6 +238,7 @@ def publish(image_buffer, caption):
 
 def main():
     print(f"Starting Laugh Club meme at {datetime.now(timezone.utc).isoformat()}")
+    validate_page_token()
     meme = get_meme_concept()
     print("Generated meme concept:", json.dumps(meme, ensure_ascii=False))
     if meme["format"] == "two_panel":
